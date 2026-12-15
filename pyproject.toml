@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "melitra"
+version = "0.11.2"
+description = "Official clients for building and using Melitra Multis. Includes the CLI and Python SDK."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27,<1"]
+
+[project.urls]
+Homepage = "https://melitra.com"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+melitra = ["py.typed", "templates/*.py", "templates/*.txt", "templates/*.sh", "templates/*.html"]
+
+[project.scripts]
+melitra = "melitra.cli:main"
+
+[tool.setuptools.data-files]
+"share/man/man1" = ["src/melitra/melitra.1"]

@@ -1,0 +1,17 @@
+name: Feature request
+description: Propose a CLI, SDK, or documentation improvement.
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow and where you get stuck today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: A sample command, Python call, or documentation example is welcome.
+    validations:
+      required: true

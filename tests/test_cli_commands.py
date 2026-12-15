@@ -1,0 +1,174 @@
+"""Exercise the argument parser and transport boundary together."""
+import io
+import json
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from melitra import cli, multi_names, share
+
+IDENTIFIER = "skill_" + "a" * 32
+TOKEN = "amp_trial_" + "x" * 43
+
+
+@pytest.fixture
+def invoke(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(share, "ROOT", tmp_path)
+    request = Mock(return_value={"response": "Try a smaller change."})
+    monkeypatch.setattr(share, "request", request)
+
+    def command(*args, stdin="", tty=False):
+        stream = io.StringIO(stdin)
+        stream.isatty = lambda: tty
+        monkeypatch.setattr(sys, "stdin", stream)
+        monkeypatch.setattr(sys, "argv", ["melitra", *args])
+        cli.main()
+        return capsys.readouterr()
+
+    return command, request
+
+
+def test_welcome_help_and_installed_session(invoke, tmp_path, monkeypatch):
+    command, request = invoke
+    monkeypatch.chdir(tmp_path)
+    assert "melitra use access" in command().out
+    assert "--stdin" in command("help", "ask").out
+    result = command("use", "access", "--name", "ChiefTechnicalMulti", stdin=f"{IDENTIFIER}.{TOKEN}")
+    assert "Run melitra to start a session" in result.err
+    assert "ChiefTechnicalMulti" in command().out
+    assert "ChiefTechnicalMulti ▾ Configs" in command("configs").out
+    result = command("session", stdin="/configs\nfirst\nwhy?\n/end\n", tty=True)
+    assert "ChiefTechnicalMulti · Session" in result.err
+    assert str(tmp_path) in result.err
+    assert "1 creator credit" in result.err
+    assert "prior turns" in result.err
+    assert TOKEN not in result.out + result.err
+    assert request.call_count == 2
+    assert "Try a smaller change." in request.call_args.args[1]["prompt"]
+
+
+def test_default_terminal_session(invoke, monkeypatch, tmp_path):
+    command, request = invoke
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    share.access(IDENTIFIER, TOKEN, name="Coach")
+    result = command(stdin="First question\nFollow up\n/end\n", tty=True)
+    assert "Coach · Session" in result.err
+    assert request.call_count == 2
+    assert "First question" in request.call_args.args[1]["prompt"]
+    assert "Follow up" in request.call_args.args[1]["prompt"]
+
+
+def test_session_help_and_legacy_multiplayer_command(invoke):
+    command, request = invoke
+    help_text = command("help").out + command("help", "ask").out
+    assert "Start a session" in help_text and "/invite" in help_text
+    assert "--multiplayer" not in help_text and "--board" not in help_text
+    assert "pedalboard" not in help_text and "jam" not in help_text
+    assert command("pedalboard", "list").err == command("multiplayer", "list").err
+    request.assert_not_called()
+
+
+def test_script_output_and_legacy_request(invoke):
+    command, request = invoke
+    command("use", "access", "--name", "Coach", "--json", stdin=f"{IDENTIFIER}.{TOKEN}")
+    assert json.loads(command("list", "--json").out)["amps"] == [{"name": "Coach", "id": IDENTIFIER}]
+    result = command("ask", "--amp", "coach", "--stdin", "Review", "--events", stdin="patch")
+    assert json.loads(result.out)["response"] == "Try a smaller change."
+    assert [json.loads(line)["event"] for line in result.err.splitlines()] == [
+        "started", "request_started", "request_completed", "completed"
+    ]
+    assert "patch\n\n[Melitra response guide" in request.call_args.args[1]["prompt"]
+    assert command("use", "list").out.strip() == IDENTIFIER
+    result = command("use", "request", IDENTIFIER, "hello")
+    assert request.call_args.args[1]["prompt"].startswith("hello\n\n[Melitra response guide")
+    assert result.out.strip() == "Try a smaller change."
+    result = command("ask", "hello")
+    assert "Asking Coach" in result.err
+    assert result.out.strip() == "Try a smaller change."
+    assert request.call_args.args[1]["prompt"].startswith("hello\n\n[Melitra response guide")
+
+
+def test_ask_requires_one_question_and_session_requires_terminal(invoke):
+    command, request = invoke
+    with pytest.raises(SystemExit):
+        command("ask", tty=True)
+    with pytest.raises(SystemExit):
+        command("session", stdin="a question")
+    with pytest.raises(SystemExit):
+        command("ask", "--resume", "abc", tty=True)
+    request.assert_not_called()
+    assert "/participants" in command("help", "session").out
+
+
+def test_invite_and_remove_with_shared_history(invoke):
+    command, request = invoke
+    other = "amp_" + "b" * 32
+    share.access(IDENTIFIER, TOKEN, name="Coach")
+    share.access(other, "amp_live_" + "y" * 43, name="Designer")
+    messages = [
+        "First", "/invite Designer", "n", "Second", "/invite Designer", "y",
+        "/participants", "/invite Designer", "Together", "/remove Designer",
+        "/remove Coach", "Alone", "/end",
+    ]
+    result = command("session", "--amp", "Coach", stdin="\n".join(messages) + "\n", tty=True)
+    assert "Coach + Designer · Multiplayer session · 3 creator credits" in result.err
+    assert "already in this session" in result.err
+    assert "Designer left" in result.err
+    assert request.call_count == 5
+    invited = [call.args[1]["prompt"] for call in request.call_args_list if other.replace("amp_", "multi_") in call.args[0]]
+    assert len(invited) == 1
+    assert all(word in invited[0] for word in ("First", "Second", "Together"))
+    assert "Alone" not in invited[0]
+    assert "Designer" in request.call_args.args[1]["prompt"]
+    assert "Designer\nTry a smaller change." in result.out
+
+
+def test_first_run_enter_lists_pre_built_multis_without_spending(invoke, monkeypatch, tmp_path):
+    from melitra import hosted_templates
+
+    command, request = invoke
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    login = Mock()
+    monkeypatch.setattr(cli, "authorize", login)
+    catalog = Mock(return_value={"amps": [
+        {"id": share.SPONSORED, "name": "ChiefTechnicalMulti", "kind": "template", "published": True, "available": True}]})
+    monkeypatch.setattr(hosted_templates, "api", catalog)
+    result = command(stdin="\n", tty=True)
+    assert "Start with a pre-built Multi (browser sign-in, your credits)" in result.err
+    assert "tara" not in (result.out + result.err).casefold()
+    login.assert_called_once_with("login")
+    assert "ChiefTechnicalMulti" in result.out
+    assert 'melitra templates NAME "Question"' in result.err
+    assert catalog.call_args.args == ("/companion-amps",)
+    request.assert_not_called()
+    assert not cli.installed_multis()
+
+
+def test_pre_built_multi_has_no_sponsored_command_or_installation(invoke):
+    command, request = invoke
+    with pytest.raises(SystemExit):
+        command("chieftechnicalmulti", "What would you cut?")
+    with pytest.raises(ValueError, match="melitra templates ChiefTechnicalMulti"):
+        share.access(share.SPONSORED, TOKEN)
+    assert "Available with browser sign-in" not in command("list").out
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("template", ["interactive", "script", "pilot"])
+def test_examples_fill_names_and_use_own_credits(invoke, template):
+    command, _ = invoke
+    output = command("examples", template).out
+    assert "{{" not in output and "tara" not in output.casefold() and "sponsor" not in output.casefold()
+    if template != "script":
+        assert "melitra examples pilot" in command("examples").out
+
+
+def test_pre_built_names_come_from_one_module():
+    assert multi_names.TEMPLATE_COMMAND == 'melitra templates ChiefTechnicalMulti "Question"'
+    assert not hasattr(multi_names, "SPONSORED_ROUTE")
+    assert share.SPONSORED == multi_names.SPONSORED_MULTI_ID == "skill_efbd946edeed8ba0ed79c01f4f7a4823"
+    assert multi_names.TEMPLATE_NAMES[multi_names.WEB_DEV_MULTI_ID] == "WebDevMulti"
+    assert multi_names.TEMPLATE_NAMES[multi_names.STAY_HUMAN_MULTI_ID] == "StayHumanMulti"

@@ -1,0 +1,215 @@
+"""Public Python SDK contracts using synthetic HTTP responses."""
+import time
+
+import httpx
+import melitra as sdk
+import pytest
+from melitra import Amp, MelitraError
+
+
+def test_registry_pin_roundtrip_and_invalid_responses_preserve_history(monkeypatch):
+    calls = []
+    outputs = [{'response':'First', 'request_id':'r1', 'model':'test','configuration_version':'v1','conversation_id':'c1','release_id':'release1'}, {}, {'response':'Next', 'request_id':'r2','model':'test','configuration_version':'v1','conversation_id':'c1'}]
+    def handle(req):
+        import json
+        calls.append(json.loads(req.content))
+        return httpx.Response(200, json=outputs.pop(0))
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    monkeypatch.setenv('MELITRA_API_KEY','test-key')
+    with Amp('practice') as amp:
+        assert amp.ask('Hello').conversation_id == 'c1'
+        with pytest.raises(MelitraError, match='invalid response'):
+            amp.ask('Malformed')
+        amp.ask('Again')
+        assert calls[-1]['conversation_id'] == 'c1'
+        assert calls[-1]['variant'] == 'multi'
+        assert [m['content'] for m in calls[-1]['messages'][:-1]] == ['Hello','First']
+        assert calls[-1]['messages'][-1]['content'].startswith('Again\n\n[Melitra response guide')
+        amp._lock.acquire()
+        try:
+            with pytest.raises(MelitraError, match='Wait'):
+                amp.ask('Concurrent')
+        finally:
+            amp._lock.release()
+
+
+@pytest.mark.parametrize('url', ['http://example.com', 'https://example.com/path', 'https://user:secret@example.com', 'https://example.com?key=x'])
+def test_reject_unsafe_key_destinations(url):
+    with pytest.raises(ValueError, match='HTTPS'):
+        Amp('practice', api_key='test', base_url=url)
+
+
+def test_timeout_and_redirect_are_not_retried(monkeypatch):
+    calls = []
+    def handle(req):
+        calls.append(req)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout('secret', request=req)
+        return httpx.Response(307, headers={'Location':'https://other.example'})
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    with Amp('practice', api_key='test') as amp:
+        with pytest.raises(MelitraError, match='no automatic retry'):
+            amp.ask('Hello')
+        with pytest.raises(MelitraError) as error:
+            amp.ask('Hello')
+        assert error.value.status_code == 307
+        assert amp._messages == []
+    assert len(calls) == 2
+
+
+def test_vanilla_is_explicit_one_shot_and_rejects_invalid_variant_before_http(monkeypatch):
+    import json
+    calls = []
+    real_client = httpx.Client
+    def handle(req):
+        calls.append(json.loads(req.content))
+        return httpx.Response(200, json={'response': 'Answer', 'request_id': f'r{len(calls)}', 'model': 'test', 'configuration_version': 'v1', 'conversation_id': f'c{len(calls)}'})
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    for variant in ('invalid', '', None):
+        with pytest.raises(ValueError, match='variant'):
+            Amp('practice', api_key='test', variant=variant)
+    assert calls == []
+    with Amp('practice', api_key='test', variant='vanilla') as amp:
+        for prompt in ('  First raw prompt\n', 'Second raw prompt'):
+            amp.ask(prompt)
+            assert calls[-1] == {'configuration': 'practice', 'variant': 'vanilla', 'messages': [{'role': 'user', 'content': prompt}]}
+        assert amp._messages == [] and amp._conversation_id is None
+
+
+def test_public_amp_client():
+    assert "Mentor" not in sdk.__all__
+    with Amp("practice", api_key="test-key", variant="amp") as amp:
+        assert amp._client.timeout.read == 420
+
+
+def test_accepted_request_polls_and_keeps_job_id_without_resubmitting(monkeypatch):
+    identifier = 'a' * 32
+    calls = []
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        if request.method == 'POST':
+            return httpx.Response(202, json={'job_id': identifier, 'status': 'queued'})
+        return httpx.Response(200, json={'job_id': identifier, 'status': 'completed', 'result': {'response': 'Synthetic answer', 'request_id': identifier, 'model': 'test', 'configuration_version': 'v1'}})
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(time, 'sleep', lambda seconds: None)
+    with Amp('practice', api_key='test') as amp:
+        assert amp.ask('Synthetic question').text == 'Synthetic answer'
+        assert amp.last_job_id == identifier
+    assert calls == [('POST', '/v1/chat'), ('GET', '/v1/jobs/' + identifier)]
+
+
+@pytest.mark.parametrize("status", [404, 401, 403, 429, 503])
+def test_discovery_rollout_only_falls_back_for_missing_route(monkeypatch, status):
+    paths = []
+
+    def handle(request):
+        paths.append(request.url.path)
+        if request.url.path == "/v1/amps":
+            return httpx.Response(status, json={"detail": "Discovery unavailable"})
+        return httpx.Response(200, json={"mentors": [], "capabilities": ["example"]})
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(**kw, transport=httpx.MockTransport(handle)))
+    with sdk.Amp("sample", api_key="test") as amp:
+        if status == 404:
+            assert amp.list_amps() == {"amps": [], "capabilities": ["example"]}
+            assert paths == ["/v1/amps", "/v1/mentors"]
+        else:
+            with pytest.raises(MelitraError) as error:
+                amp.list_amps()
+            assert error.value.status_code == status
+            assert paths == ["/v1/amps"]
+
+
+def test_constitution_sdk_paths_and_field_changes(monkeypatch):
+    import json
+
+    calls = []
+    def handle(req):
+        calls.append((req.method, req.url.raw_path.decode(), json.loads(req.content) if req.content else None))
+        return httpx.Response(200, json={})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    workspace = "ws_" + "a" * 32
+    route = f"/v1/builder/workspaces/{workspace}/constitution-draft"
+    artifact = "artifact_" + "b" * 32
+    with sdk.Amp('example', api_key='test') as amp:
+        amp.get_constitution_template()
+        amp.get_constitution_draft(workspace)
+        amp.update_constitution_fields(workspace, revision="r1", fields={"voice":"Direct","review_cadence":None})
+        amp.pin_constitution_draft(workspace, revision="r2")
+        amp.get_constitution_draft(workspace, artifact_id=artifact)
+        amp.update_constitution_fields(workspace, revision="r2", fields={"voice":"Warm"}, artifact_id=artifact)
+        amp.pin_constitution_draft(workspace, revision="r3", artifact_id=artifact)
+    assert calls == [("GET","/v1/builder/constitution-template",None), ("GET",route,None),
+                     ("PATCH",route,{"revision":"r1","fields":{"voice":"Direct","review_cadence":None}}),
+                     ("POST",route+"/pin",{"revision":"r2"}), ("GET",route+"?artifact_id="+artifact,None),
+                     ("PATCH",route+"?artifact_id="+artifact,{"revision":"r2","fields":{"voice":"Warm"}}),
+                     ("POST",route+"/pin?artifact_id="+artifact,{"revision":"r3"})]
+
+
+@pytest.mark.parametrize("change,endpoint", [("pull/42", "pulls/42"), ("commit/abc1234", "commits/abc1234")])
+def test_vibe_github_preview_and_request(monkeypatch, change, endpoint):
+    from unittest.mock import Mock
+    from melitra import builder, client, github
+
+    link = "https://github.com/team/app/" + change
+    patch = "diff --git a/app b/app\n+change"
+    obj = Mock(data={"stage": "preview", "skillId": "test"}, web={}, record={"revision": "1"})
+    obj.model.return_value = "answer"
+    monkeypatch.setattr(builder, "authorize", lambda stage: "melitra")
+    monkeypatch.setattr(builder, "workspace", lambda *args: {"id": "ws", "name": "Coach"})
+    monkeypatch.setattr(builder, "Build", lambda *args, **kw: obj)
+    monkeypatch.setattr(client, "credits", lambda: {"remaining": 25})
+    monkeypatch.setattr(github, "credentials", lambda: "private-token")
+
+    def fetch(request):
+        assert str(request.url) == "https://api.github.com/repos/team/app/" + endpoint
+        assert request.headers["authorization"] == "Bearer private-token"
+        assert request.headers["accept"] == "application/vnd.github.diff"
+        return httpx.Response(200, text=patch)
+
+    with httpx.Client(transport=httpx.MockTransport(fetch)) as transport:
+        monkeypatch.setattr(github.httpx, "stream", transport.stream)
+        flag = "pr" if change.startswith("pull") else "commit"
+        preview = sdk.run("build", "vibe", "Coach", prompt="Review", preview_only=True, **{flag: link})
+        assert patch in preview["prompt"]
+        obj.model.assert_not_called()
+        obj.save.assert_not_called()
+        result = sdk.run("build", "vibe", "Coach", prompt="Review\n" + link, max_credits=1)
+        assert result["response"] == "answer"
+        obj.model.assert_called_once_with("preview", preview["prompt"], "Vibe check 1")
+        assert obj.data["previews"][0]["prompt"] == "Review\n" + link
+        assert "private-token" not in preview["prompt"]
+
+
+def test_report_normalizes_legacy_classification_and_rejects_malformed_values():
+    item = {"id": "item", "text": "Check the decision"}
+    data = {
+        "id": "report_" + "a" * 32,
+        "revision": 1,
+        "summary": item,
+        "comments": [dict(item, classification="neutral")],
+        "next_steps": [],
+    }
+    with Amp("practice", api_key="test") as amp:
+        report = sdk.Report(amp, data)
+        assert report.comments[0].classification == "coachable_moment"
+        assert report.to_dict()["comments"][0]["classification"] == "coachable_moment"
+        assert data["comments"][0]["classification"] == "neutral"
+        data["comments"][0]["classification"] = []
+        with pytest.raises(MelitraError, match="Invalid comment classification"):
+            sdk.Report(amp, data)
+
+
+def test_legacy_studio_client_uses_public_chat_wire_contract():
+    from melitra import Amp, Mentor
+
+    for client, timeout in [(Mentor, 120), (Amp, 420)]:
+        with client("sample", api_key="test", variant="mentor") as handle:
+            assert handle._variant == "multi"
+            assert handle._client.timeout.read == timeout

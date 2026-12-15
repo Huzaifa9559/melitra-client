@@ -1,0 +1,27 @@
+name: Bug report
+description: Report unexpected CLI or Python SDK behavior.
+body:
+  - type: markdown
+    attributes:
+      value: For sensitive issues, follow our [security reporting guide](https://github.com/Melitra/melitra-client/blob/main/SECURITY.md). Redact tokens, prompts, and private paths.
+  - type: input
+    id: environment
+    attributes:
+      label: Client version and environment
+      description: Include melitra --version, Python version, operating system, and assistant host if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Share the smallest command or Python example that demonstrates the problem using fictional inputs.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: Include any relevant redacted output or error message.
+    validations:
+      required: true

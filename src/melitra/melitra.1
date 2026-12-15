@@ -1,0 +1,134 @@
+.TH MELITRA 1 "December 9, 2026" "Melitra" "User Commands"
+.SH NAME
+melitra \- bring an expert's judgment into a coding session or terminal chat
+.SH SYNOPSIS
+.B melitra
+.br
+.B melitra connect
+.I claude|codex
+.RB [ \-\-plugin " ZIP" " | " \-\-token ]
+.RB [ \-\-name " NAME" ]
+.br
+.B melitra disconnect
+.I claude|codex
+.br
+.B melitra ask
+.RB [ \-\-multi " NAME" ]
+.RB [ \-\-file " PATH" ]...
+.RB [ \-\-diff " | " \-\-pr " URL" " | " \-\-commit " URL" ]
+.RB [ \-\-preview\-only ]
+.RI [ question ]
+.br
+.B melitra session
+.RB [ \-\-multi " NAME | " \-\-resume " ID" ]
+.br
+.B melitra history
+.RB [ list " | " show " ID | " delete " ID" ]
+.br
+.B melitra settings
+.RB [ participation " MODE | " multi " NAME | " reset ]
+.RB [ \-\-project ]
+.SH DESCRIPTION
+A Multi is an AI agent shaped by a person's expertise and judgment.
+Run melitra connect claude once, then launch claude in your project.
+The host controls project access and tools.
+Use melitra help COMMAND for command options.
+.SH SETUP
+.TP
+.B connect
+Install user hooks for Claude Code or Codex.
+Import a shared ZIP with \-\-plugin or supply private access at the hidden
+prompt or on standard input with \-\-token.
+Both select the imported Multi globally.
+Review the disclosure before confirming.
+Use \-\-yes for unattended confirmation.
+Review the hook in Codex with /hooks.
+.TP
+.B logout
+Revoke the saved Builder sign-in and remove it from this device. Offline logout reports unconfirmed remote revocation.
+.TP
+.B disconnect
+Remove the Melitra hooks from the chosen host.
+.TP
+.B list
+Show installed names and IDs.
+With multiple Multis, select one with melitra settings multi NAME.
+.TP
+.B settings
+Display effective settings.
+Participation defaults to always, which checks each prompt locally.
+Manual mode waits for an explicit request such as Ask Melitra.
+Off disables hook participation.
+Use lowercase always, manual or off.
+Project settings override global preferences at the nearest Git root
+or current directory outside Git.
+.SH SESSION
+With a Multi installed, run melitra in a terminal to start a fresh session.
+The explicit melitra session command also accepts selection and resume options.
+Follow-ups include the earlier turns.
+Use /save to store completed turns locally, /save-as to make a copy,
+/clear to start fresh or /end to end the session.
+Saved sessions resume with the first active Multi at save time.
+.SH ASK
+A quoted question or piped input gets one reply.
+Combine a question with piped context using \-\-stdin.
+Attach UTF-8 files with repeated \-\-file options.
+Use \-\-diff for tracked changes against HEAD or provide a GitHub
+pull request or commit URL.
+The question and context must fit in 12,000 characters.
+Use \-\-preview\-only to inspect the request before sending.
+GitHub previews fetch the patch again on a subsequent invocation.
+Use \-\-json for a single result or \-\-events for progress on standard error.
+.SH SOURCES
+Use melitra sources preview with \-\-project DIR, \-\-file PATH,
+\-\-repo OWNER/REPO, \-\-pr URL or \-\-commit URL.
+Use \-\-history with \-\-project for local Git history.
+Filter with \-\-author me, \-\-since YYYY-MM-DD or \-\-limit N.
+Review snapshots with melitra sources show ID.
+Use melitra sources select ID \-\-keep 1 \-\-lines 2:1-20 for a smaller copy.
+Snapshots expire after seven days.
+Delete a local copy with melitra sources delete ID.
+Use melitra sources sync ID to check for changes in the foreground.
+Updates stay local until shared explicitly.
+.PP
+Use melitra ask \-\-snapshot ID with a question to consult a Multi
+or melitra build sources NAME \-\-snapshot ID to import reviewed evidence.
+.SH MULTIPLAYER SESSION
+Inside melitra session, type /invite NAME to add an installed Multi.
+With two to four participants the label changes to Multiplayer session.
+Confirm sharing prior turns before inviting someone into an existing conversation.
+Each active Multi receives the next question and prior replies.
+Use /participants to see names and total creator credits per question.
+Use /remove NAME to stop sending questions to a Multi or /end to leave.
+.SH UPDATES
+Use melitra update \-\-check or melitra update \-\-install.
+Enable daily interactive notices with melitra update \-\-enable.
+Stop notices with melitra update \-\-disable.
+.SH EXAMPLES
+.nf
+melitra connect claude \-\-plugin DesignReview.zip
+claude
+melitra settings participation manual \-\-project
+melitra ask \-\-diff \-\-file AGENTS.md "Review this" \-\-preview\-only
+melitra history list
+melitra session \-\-resume ID
+melitra build sources DesignReview AGENTS.md
+.fi
+.SH PRIVACY AND CREDITS
+Connected hosts can share qualifying prompts, including pasted text,
+with the hosted Multi.
+Direct questions share supplied input.
+A trial request costs the creator one credit and a registry request costs two.
+The local relevance check and previews consume no Multi credits.
+.SH FILES
+.TP
+.I ~/.melitra/access/
+Private access credentials.
+.TP
+.I ~/.melitra/settings/
+Global and project preferences.
+.TP
+.I ~/.melitra/history.sqlite3
+Explicitly saved local chat text.
+.SH SEE ALSO
+.BR git (1)

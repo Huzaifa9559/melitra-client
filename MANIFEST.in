@@ -1,0 +1,5 @@
+include CLI.md
+recursive-include images *.png
+include AGENTS.md
+recursive-include docs *.md
+include CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md

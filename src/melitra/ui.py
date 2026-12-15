@@ -1,0 +1,144 @@
+import os
+import random
+import shutil
+import sys
+import time
+from .events import InputRequired, scripted
+from .cases import show_cases
+from .terminal import GOLD, MINT, MUTED, PURPLE, enabled, meter, paint, status
+
+STEPS = ("Add sources", "Interview", "Vibe check", "Evals", "View scorecard", "Install & Share")
+
+
+def heading(index):
+    progress = " ".join(paint("●", MINT) if n < index else paint("◆", GOLD) if n == index
+                        else paint("○", MUTED) for n in range(1,7))
+    title = paint(f"{index}/6  {STEPS[index-1]}", GOLD)
+    status(f"\n{progress}   {title}" if enabled() else title)
+
+
+def prompt(message):
+    if enabled() and sys.stdout.isatty():
+        print(paint(message, PURPLE), end="", flush=True)
+        return input()
+    return input(message)
+
+
+def confirm(message):
+    if scripted():
+        raise InputRequired(message)
+    return prompt(message + " [y/N] ").strip().lower() in ("y", "yes")
+
+
+def choose_setup():
+    status("  Enter   Start with a pre-built Multi (browser sign-in, your credits)")
+    status(paint("  1", GOLD) + "   Add a Multi")
+    status(paint("  2", GOLD) + "   Build a Multi")
+    while True:
+        value = prompt("  ❯ ").strip().lower()
+        if value in ("", "templates"):
+            return "templates"
+        if value in ("1", "session", "use"):
+            return "use"
+        if value in ("2", "build"):
+            return "build"
+        status("Press Enter for a pre-built Multi or choose 1 or 2.")
+
+
+def edit(label, draft="", optional=False):
+    if scripted():
+        raise InputRequired(label)
+    print(paint(label, GOLD) if sys.stdout.isatty() else label)
+    try:
+        import readline
+    except ImportError:
+        readline = None
+    while True:
+        if draft and readline and sys.stdin.isatty() and "\n" not in draft:
+            readline.set_startup_hook(lambda: readline.insert_text(draft))
+            try:
+                answer = prompt("❯ ").strip()
+            finally:
+                readline.set_startup_hook()
+        else:
+            if draft:
+                print(draft)
+            answer = prompt("Enter to keep, or type a replacement ❯ " if draft else "❯ ").strip() or draft
+        if answer or optional:
+            return answer
+        print("Please enter an answer.")
+
+
+def confetti():
+    if not sys.stdout.isatty() or "NO_COLOR" in os.environ or os.getenv("TERM") == "dumb":
+        return
+    cols, rows = shutil.get_terminal_size()
+    height = min(8, rows - 4)
+    if height < 3 or cols < 20:
+        return
+    colors = ("255;194;68", "220;135;89", "99;182;148", "169;148;223")
+    particles = [(random.random(), random.uniform(-.07,.07), random.random()*.65,
+                  random.uniform(1.7,2.5), colors[i%4]) for i in range(72)]
+    print("\n"*height + f"\033[{height}A\033[?25l", end="")
+    try:
+        start = time.monotonic()
+        while (t := time.monotonic()-start) < 3.2:
+            screen = [[" "]*(cols-1) for _ in range(height)]
+            for x, drift, delay, duration, color in particles:
+                fraction = (t-delay)/duration
+                if 0 <= fraction < 1:
+                    column = int((x+drift*fraction)*(cols-1)) % (cols-1)
+                    glyph = "◆•╱▪"[int(12*fraction)%4]
+                    screen[int(height*fraction)][column] = f"\033[38;2;{color}m{glyph}\033[0m"
+            print("\n".join("".join(row) for row in screen), end=f"\r\033[{height-1}A", flush=True)
+            time.sleep(.05)
+    finally:
+        print("\033[0m\033[?25h\033[J", end="", flush=True)
+
+
+def scorecard(record, data):
+    card = data["scorecard"]
+    cases = card["cases"]
+    color = enabled() and sys.stdout.isatty()
+    totals = {key:sum(c.get("winner") == key for c in cases) for key in ("amp","vanilla","tie")}
+    wins = totals["amp"]
+    judged = sum(totals.values())
+    print(data["name"])
+    title = f"With the Multi won {wins/judged:.0%}" if judged else "Awaiting results"
+    print(paint(title, GOLD) if color else title)
+    baseline = "Claude without the Multi" if card.get("baselineFamily") == "claude" else "Without the Multi"
+    labels = {"amp":"With the Multi", "vanilla":baseline, "tie":"No difference"}
+    columns = min(76, shutil.get_terminal_size().columns - 2)
+    label_width = max(map(len, labels.values()))
+    if judged:
+        for key, label in labels.items():
+            count = totals[key]
+            value = f"{count} of {judged}"
+            space = columns - label_width - len(value) - 4
+            if not color:
+                print(f"{label:<{label_width}}  {value}")
+                continue
+            tone = GOLD if key == "amp" else MUTED
+            if space < 14:
+                print(label.ljust(max(len(label)+1,columns-len(value))) + value)
+                print(meter(count, judged, columns, tone))
+            else:
+                print(f"{label:<{label_width}}  {meter(count, judged, space, tone)}  {value}")
+    if judged < len(cases):
+        print(f"{judged} of {len(cases)} cases judged")
+    keys = {c.get("id") or c.get("title") for c in cases}
+    won = (data.get("stage") == "scorecard" and data.get("status") in ("done","waiting")
+           and not data.get("archived") and card.get("baselineFamily") == "claude"
+           and len(keys) == len(cases) == 5 and all(keys) and wins >= 3
+           and all(c.get("winner") in ("amp","vanilla","tie") for c in cases))
+    if won:
+        confetti()
+        print("★ Your Multi won against Claude!")
+        receipt = record.get("scorecard_reward") or {}
+        if (receipt.get("session_id") == data["buildId"] and receipt.get("credits") == 5
+                and receipt.get("workspace_id",record["workspace_id"]) == record["workspace_id"]):
+            print("You unlocked 5 extra credits! Your account cap still applies.")
+        elif record.get("scorecard_status_pending"):
+            print("Checking bonus eligibility in Studio.")
+    show_cases(cases)
+    return f"My Multi won {wins} of {judged} comparisons" + (" against Claude." if card.get("baselineFamily") == "claude" else ".")

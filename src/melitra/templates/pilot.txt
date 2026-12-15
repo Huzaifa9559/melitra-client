@@ -1,0 +1,7 @@
+We have a pilot on Friday. In yesterday’s usability test, 4 of 6 developers
+created an API key but never sent a first request. Three asked where to
+paste the key. We have one engineer for a day.
+
+I’m leaning toward building a setup wizard. What would you want to know
+before we commit? What could we ship tomorrow, and what would you watch
+during the pilot to decide whether to keep it?
