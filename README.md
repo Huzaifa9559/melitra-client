@@ -41,7 +41,7 @@ Open **Use a Multi** in Studio and choose **CLI** on the ChiefTechnicalMulti car
 
 ```sh
 melitra login
-melitra templates ChiefTechnicalMulti "Should a thumbs-down immediately rewrite the live Multi instructions?"
+melitra templates ChiefTechnicalMulti "I'm designing an agentic AI system for a customer support product. Right now everything is in one big monolith including the orchestrator, model calls, tool use, and evaluation all live in the same service. It works for our 50-user pilot but we're about to scale to 5,000 users. How should I think about breaking this apart?"
 ```
 
 In Claude Code, type `! melitra templates ChiefTechnicalMulti "Question"` to see the answer in the session.
