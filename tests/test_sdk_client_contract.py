@@ -213,3 +213,67 @@ def test_legacy_studio_client_uses_public_chat_wire_contract():
         with client("sample", api_key="test", variant="mentor") as handle:
             assert handle._variant == "multi"
             assert handle._client.timeout.read == timeout
+
+
+@pytest.mark.parametrize("failure", ["timeout", "invalid_json", "missing_status", "wrong_id", "rate_limited"])
+def test_interrupted_job_polling_preserves_recovery_id(monkeypatch, failure):
+    identifier = "b" * 32
+    calls = []
+    real_client = httpx.Client
+
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": identifier, "status": "queued"})
+        if len(calls) == 2:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("synthetic timeout", request=request)
+            if failure == "invalid_json":
+                return httpx.Response(200, text="not JSON")
+            if failure == "missing_status":
+                return httpx.Response(200, json={"job_id": identifier})
+            if failure == "wrong_id":
+                return httpx.Response(200, json={"job_id": "c" * 32, "status": "queued"})
+            return httpx.Response(429, headers={"Retry-After": "30"})
+        return httpx.Response(200, json={"job_id": identifier, "status": "completed"})
+
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    with sdk.Multi("practice", api_key="test-key") as client:
+        with pytest.raises(MelitraError) as error:
+            client.ask("Synthetic question")
+        if failure == "rate_limited":
+            assert error.value.status_code == 429
+            assert error.value.retry_after == "30"
+        assert client.last_job_id == identifier
+        assert client._messages == []
+        assert client.get_job(client.last_job_id)["status"] == "completed"
+    assert calls == [
+        ("POST", "/v1/chat"),
+        ("GET", "/v1/jobs/" + identifier),
+        ("GET", "/v1/jobs/" + identifier),
+    ]
+
+
+@pytest.mark.parametrize("malformed", ["invalid_json", "missing_status", "invalid_status"])
+def test_malformed_accepted_job_raises_sdk_error(monkeypatch, malformed):
+    identifier = "d" * 32
+    calls = []
+    real_client = httpx.Client
+
+    def handle(request):
+        calls.append(request.method)
+        if malformed == "invalid_json":
+            return httpx.Response(202, text="not JSON")
+        job = {"job_id": identifier}
+        if malformed == "invalid_status":
+            job["status"] = "unexpected"
+        return httpx.Response(202, json=job)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    with sdk.Multi("practice", api_key="test-key") as client:
+        with pytest.raises(MelitraError, match="[Ii]nvalid"):
+            client.ask("Synthetic question")
+        assert client.last_job_id == (None if malformed == "invalid_json" else identifier)
+        assert client._messages == []
+    assert calls == ["POST"]
