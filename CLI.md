@@ -34,7 +34,11 @@ Obtain the Melitra release verifier, trusted public keys and minimum version fro
     melitra --version
     melitra list
 
-In a new terminal, run `source ~/.melitra-env/bin/activate` again. If browser sign-in prints a link, open it on the same computer and return to the terminal.
+In a new terminal, run `source ~/.melitra-env/bin/activate` again. If browser sign-in prints a link, open it on the same computer. When you see “You’re signed in,” close the tab with ⌘W on Mac or Ctrl+W on Windows or Linux, then return to the terminal.
+
+## Send feedback or logs
+
+After signing in, run `melitra --submit-feedback` to paste a report. You can also send a saved log with `melitra --submit-feedback --log error.log` or pipe a log excerpt to `melitra --submit-feedback`. Review the text for secrets before sending. Support receives the text you supply and your CLI version. Each report can include up to 20,000 characters.
 
 ## Start with ChiefTechnicalMulti
 
