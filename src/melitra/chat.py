@@ -259,7 +259,8 @@ class _ChatClient:
             response = self._client.get("/v1/jobs/" + job_id)
         except httpx.HTTPError:
             raise MelitraError(
-                "Request status is unavailable; do not resubmit accepted work."
+                "Request status is unavailable; do not resubmit accepted work.",
+                retry_after=None,
             ) from None
         if response.status_code != 200:
             raise MelitraError(
@@ -289,6 +290,8 @@ class _ChatClient:
             not isinstance(job, dict)
             or not isinstance(job.get("job_id"), str)
             or not re.fullmatch("[a-f0-9]{32}", job["job_id"])
+            or not isinstance(job.get("status"), str)
+            or not job["status"]
         ):
             raise MelitraError("Invalid accepted request; do not resubmit accepted work.")
         self.last_job_id = job["job_id"]
@@ -297,10 +300,19 @@ class _ChatClient:
             status = job.get("status")
             if status == "completed":
                 if not isinstance(job.get("result"), dict):
-                    job = self.get_job(self.last_job_id)
+                    try:
+                        job = self.get_job(self.last_job_id)
+                    except MelitraError as error:
+                        raise MelitraError(
+                            "The completed result is unavailable; do not resubmit accepted work.",
+                            status_code=error.status_code,
+                            retry_after=error.retry_after,
+                        ) from None
                 result = job.get("result")
                 if not isinstance(result, dict):
-                    raise MelitraError("The completed result is unavailable")
+                    raise MelitraError(
+                        "The completed result is unavailable; do not resubmit accepted work."
+                    )
                 return result
             if status in ("failed", "cancelled", "expired", "uncertain"):
                 raise MelitraError(str(job.get("error", "The request did not complete.")))
