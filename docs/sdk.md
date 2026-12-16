@@ -30,7 +30,7 @@ In this example, `MELITRA_MULTI_ID` is an application environment variable. Crea
 
 Each client keeps its successful turns in memory. Use one instance sequentially for follow-up questions and close it when done. With an API key, `ask` includes the conversation ID on follow-ups when the service returns one. API-key chat accepts up to 100 messages and 100,000 characters across the input conversation. Set `variant="vanilla"` with an explicit key to send each prompt as a separate model-only request.
 
-The default SDK timeout is 420 seconds. `MelitraError.status_code` identifies an HTTP failure when available. For queued API-key requests the SDK polls the returned job ID. If polling is interrupted after acceptance, use `client.get_job(client.last_job_id)` to check the job before submitting again.
+The default SDK timeout is 420 seconds. `MelitraError.status_code` identifies an HTTP failure when available. For queued API-key requests the SDK polls the returned job ID. Polling failures, including transport errors and malformed status responses, raise `MelitraError`. If polling is interrupted after acceptance and a job ID was received, use `client.get_job(client.last_job_id)` to check the job before submitting again. When a status request is rate limited, `MelitraError.retry_after` contains the server’s `Retry-After` header if present.
 
 ## Structured reviews and authoring
 
