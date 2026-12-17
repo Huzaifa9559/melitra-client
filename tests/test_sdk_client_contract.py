@@ -341,3 +341,46 @@ def test_completed_job_result_refetch_is_bounded(monkeypatch, failure):
             assert client._messages == []
         assert client.last_job_id == identifier
     assert calls == [("POST", "/v1/chat"), ("GET", "/v1/jobs/" + identifier)]
+
+
+@pytest.mark.parametrize("malformed", ["missing_status", "invalid_json"])
+def test_malformed_acceptance_clears_previous_job_id(monkeypatch, malformed):
+    first_id = "a" * 32
+    second_id = "b" * 32
+    calls = []
+    real_client = httpx.Client
+
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        if len(calls) == 1:
+            return httpx.Response(202, json={"job_id": first_id, "status": "queued"})
+        if len(calls) == 2:
+            return httpx.Response(200, json={
+                "job_id": first_id,
+                "status": "completed",
+                "result": {
+                    "response": "First answer",
+                    "request_id": first_id,
+                    "model": "test",
+                    "configuration_version": "v1",
+                },
+            })
+        if malformed == "invalid_json":
+            return httpx.Response(202, text="not JSON")
+        return httpx.Response(202, json={"job_id": second_id})
+
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(**kw, transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    with sdk.Multi("practice", api_key="test-key") as client:
+        assert client.ask("First question").text == "First answer"
+        assert client.last_job_id == first_id
+        messages = list(client._messages)
+        with pytest.raises(MelitraError, match="Invalid accepted request; do not resubmit"):
+            client.ask("Second question")
+        assert client.last_job_id is None
+        assert client._messages == messages
+    assert calls == [
+        ("POST", "/v1/chat"),
+        ("GET", "/v1/jobs/" + first_id),
+        ("POST", "/v1/chat"),
+    ]
