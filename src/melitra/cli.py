@@ -6,9 +6,9 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from .automation import run
-from .builder import Build, authorize, workspace
+from .builder import Build, authorize, paid_plan, require_paid_plan, workspace
 from .cli_parser import INSTALL, INTRO, QUICK_START, build_parser
-from .client import api, credits, login, logout, status
+from .client import PlanRequired, api, credits, login, logout, status
 from .context import prepare_context
 from .discovery import forget_multi, installed_multis, select_multi
 from .events import InputRequired
@@ -26,13 +26,18 @@ from .share import access, ask, check_id, install
 from .snapshots import sources_command
 from .terminal import banner
 from .ui import choose_setup, confirm, edit
-from .updates import notify_update, update_command
+from .updates import VERSION, notify_update, update_command
 
 
 def build(args):
-    authorize("login")
-    status("✓ Signed in to Melitra Builder")
-    credits()
+    with paid_plan():
+        authorize("login")
+        status("✓ Signed in to Melitra Builder")
+        require_paid_plan(credits())
+        build_steps(args)
+
+
+def build_steps(args):
     if args.step == "list":
         for row in api("/workspaces", label="Loading workspaces"):
             print(row["name"], row["id"])
@@ -89,6 +94,13 @@ def build(args):
         credits()
         if not done or args.step:
             break
+
+
+def free_account():
+    try:
+        return api("/v1/studio/credits", label="Checking plan").get("plan") == "free"
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        return False
 
 
 def welcome():
@@ -196,9 +208,31 @@ def script(args):
         raise SystemExit(130)
     except (InputRequired, OSError, RuntimeError, ValueError, KeyError, BadZipFile) as exc:
         code = 3 if isinstance(exc, InputRequired) else 1
-        send({"event": "error", "code": code, "message": str(exc)})
+        error = {"event": "error", "code": code, "message": str(exc)}
+        if getattr(exc, "upgrade_url", None):
+            error["upgrade_url"] = exc.upgrade_url
+        send(error)
         raise SystemExit(code)
     print(json.dumps(result))
+
+
+def submit_feedback(log):
+    limit = 20_000
+    if log is None:
+        if sys.stdin.isatty():
+            status("Paste feedback or logs for Melitra support. Remove secrets first.")
+            status("Press Ctrl+D on a new line to send, or Ctrl+C to cancel.")
+        message = sys.stdin.read(limit + 1)
+    else:
+        with log.open(encoding="utf-8") as stream:
+            message = stream.read(limit + 1)
+    if len(message) > limit or not message.strip():
+        raise ValueError("Send between 1 and 20,000 characters. Trim long logs to the relevant excerpt.")
+    result = api("/v1/issue-reports", {"message": message.strip(), "page": f"/cli/{VERSION}"},
+                 label="Sending feedback to Melitra support", timeout=30)
+    if result.get("status") != "sent":
+        raise RuntimeError("Melitra did not confirm receipt of your feedback.")
+    status("Feedback sent to Melitra support.")
 
 
 def main():
@@ -272,6 +306,8 @@ def main():
     ):
         parser.error("Use --json or --events with scripted build options.")
     try:
+        if args.command == "submit-feedback":
+            return submit_feedback(args.log)
         if args.command == "update":
             return update_command(args)
         if args.command in (None, "session") or (args.command == "ask" and not args.preview_only):
@@ -313,6 +349,8 @@ def main():
                     print(f'{entry["name"]} ({entry["id"]})' if entry["name"] != entry["id"] else entry["id"])
             if not entries:
                 status(INSTALL)
+            if any(entry.get("kind") == "template" for entry in entries) and free_account():
+                status('Free plan includes the pre-built Multis above. Ask one with melitra templates NAME "question".')
             return
         if args.command == "ask":
             if prepare_context(args):
@@ -344,8 +382,11 @@ def main():
     except (KeyboardInterrupt, EOFError):
         status("\nStopped.")
         raise SystemExit(130)
+    except PlanRequired as error:
+        status(f"✗ {error}")
+        raise SystemExit(3)
     except (OSError, RuntimeError, ValueError, KeyError, BadZipFile) as error:
         status(f"✗ {error}")
-        if args.command == "build":
+        if args.command == "build" and not getattr(error, "upgrade_url", None):
             status("Check melitra credits before retrying a hosted call.")
         raise SystemExit(1)

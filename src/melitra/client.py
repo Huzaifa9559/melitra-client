@@ -8,7 +8,9 @@ import secrets
 import shutil
 import tempfile
 import time
+import unicodedata
 import webbrowser
+from datetime import datetime
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -24,6 +26,16 @@ ROOT = Path.home() / ".melitra"
 API = "https://api.melitra.com"
 BUILDER = API + "/v1/builder"
 ISSUER = BUILDER + "/oauth"
+APP = "https://melitra.com"
+UPGRADE_URL = APP + "/app?upgrade=basic"
+# The only server texts shown verbatim. Any other 403 or 429 text keeps the fixed message.
+FREE_BUILD_REFUSAL = "Building a Multi needs Basic."
+FREE_MESSAGES = {
+    429: ("Free credits exhausted",),
+    403: ("Your 30-day Free window has ended", FREE_BUILD_REFUSAL),
+}
+BUILD_NEEDS_PLAN = ("Building a Multi needs a paid plan. Free includes the four pre-built Multis: "
+                    'run melitra list, then melitra templates NAME "question". Upgrade: ' + UPGRADE_URL)
 
 
 def store(path, value):
@@ -71,10 +83,36 @@ def logout():
     status("Signed out on this device and revoked this Builder sign-in.")
 
 
+class PlanRequired(InputRequired):
+    """A Free account asked for something that needs a paid plan."""
+    upgrade_url = UPGRADE_URL
+
+
+def printable(text, limit=300):
+    """Remove control and format characters so server text cannot drive the terminal."""
+    text = "".join(c for c in str(text) if not unicodedata.category(c).startswith("C"))
+    return text[:limit].strip()
+
+
+def free_message(status_code, body):
+    """Return the server's Free-plan message for a 403 or 429, or None for any other text."""
+    prefixes = FREE_MESSAGES.get(status_code)
+    try:
+        detail = json.loads(body).get("detail") if prefixes else None
+    except (ValueError, AttributeError, UnicodeDecodeError):
+        return None
+    if not isinstance(detail, str):
+        return None
+    detail = printable(detail)
+    return detail if detail.startswith(prefixes) else None
+
+
 class PublicHTTPError(RuntimeError):
-    def __init__(self, status_code, detail, retry_after):
+    def __init__(self, status_code, detail, retry_after, upgrade_url=None):
         self.status_code = status_code
+        self.detail = detail
         self.retry_after = retry_after
+        self.upgrade_url = upgrade_url
         message = f"HTTP {status_code} · {detail}"
         if retry_after and re.fullmatch(r"[0-9]{1,9}", retry_after):
             message += f" Retry after {retry_after} seconds."
@@ -111,6 +149,10 @@ def request(path, body=None, *, token=None, method=None, form=False, label="Cont
             with build_opener(NoRedirect).open(req, timeout=timeout) as response:
                 return json.load(response)
         except HTTPError as exc:
+            try:
+                body = exc.read(4096) if exc.code in FREE_MESSAGES else b""
+            except (OSError, HTTPException):
+                body = b""
             exc.close()
             detail = {
                 400: "Check the request and try again.",
@@ -128,6 +170,10 @@ def request(path, body=None, *, token=None, method=None, form=False, label="Cont
                 detail = "Shared access denied. Check the token with the Multi creator."
             if exc.code == 409 and method == "PUT":
                 detail = "Studio changed this build. Resume to load the latest revision."
+            free = free_message(exc.code, body)
+            if free:
+                # A Free limit does not lift by waiting, so the message carries no retry delay.
+                raise PublicHTTPError(exc.code, free, None, UPGRADE_URL) from None
             raise PublicHTTPError(exc.code, detail, (exc.headers or {}).get("Retry-After")) from None
         except (URLError, HTTPException):
             raise RuntimeError("Could not reach Melitra. Check your connection before retrying.") from None
@@ -141,7 +187,7 @@ CALLBACK_PAGES = {
         message="The Melitra CLI has your Builder access. Return to your terminal to continue.",
         terminal_line='<span class="ok">✓</span> Signed in to Melitra Builder',
         terminal_label="Terminal: Signed in to Melitra Builder",
-        foot="You can close this tab."),
+        foot="To close this tab, press ⌘W on Mac or Ctrl+W on Windows or Linux."),
     "declined": dict(
         icon=CROSS, title="Sign-in was cancelled",
         message="The Melitra CLI did not receive access. Nothing was changed.",
@@ -161,8 +207,10 @@ def callback_page(state, nonce):
     from importlib.resources import files
     from string import Template
 
-    template = files("melitra").joinpath("templates").joinpath("callback.html").read_text(encoding="utf-8")
-    return Template(template).substitute(CALLBACK_PAGES[state], state=state, nonce=nonce)
+    assets = files("melitra").joinpath("templates")
+    template = assets.joinpath("callback.html").read_text(encoding="utf-8")
+    logo = base64.b64encode(assets.joinpath("logo-square.png").read_bytes()).decode("ascii")
+    return Template(template).substitute(CALLBACK_PAGES[state], state=state, nonce=nonce, logo=logo)
 
 
 def login():
@@ -198,7 +246,7 @@ def login():
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; "
+            self.send_header("Content-Security-Policy", f"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; "
                                                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -260,8 +308,11 @@ def credits(cost=0):
     remaining = balance["remaining"]
     used = balance["used"]
     limit = balance.get("limit", used + remaining)
-    emit("credits", used=used, remaining=remaining, limit=limit, next_cost=cost)
+    free = free_plan(balance)
+    emit("credits", used=used, remaining=remaining, limit=limit, next_cost=cost, **free)
     status(paint("Credits  ", GOLD) + f"{used} used · {remaining} left")
+    if free:
+        status(free_line(free, limit))
     if enabled() and limit:
         status(meter(used, limit, min(50, shutil.get_terminal_size().columns - 2), projected=cost))
     if cost and cost <= remaining:
@@ -269,4 +320,32 @@ def credits(cost=0):
         status(paint(f"Next  {cost} {unit} · {remaining-cost} left after", PURPLE))
     if remaining < cost:
         raise RuntimeError(f"This step needs {cost} credits. You have {remaining}.")
-    return balance
+    return {**balance, **free}
+
+
+def free_plan(balance):
+    """Return the Free plan fields for output, with the upgrade link built from this CLI's origin."""
+    if balance.get("plan") != "free":
+        return {}
+    plan = {"plan": "free", "upgrade_url": UPGRADE_URL}
+    expires = balance.get("expires_at_ms")
+    if isinstance(expires, int) and not isinstance(expires, bool):
+        plan["expires_at_ms"] = expires
+    return plan
+
+
+def free_line(plan, limit, now=None):
+    parts = [f"Free plan · {limit} credits"]
+    if "expires_at_ms" in plan:
+        seconds = plan["expires_at_ms"] / 1000
+        now = time.time() if now is None else now
+        days = max(0, -int((now - seconds) // 86400))
+        try:
+            local = datetime.fromtimestamp(seconds)
+            end = f"{local.day} {local:%b %Y}"
+        except (OverflowError, OSError, ValueError):
+            end = None
+        if end:
+            parts.append(f"ends {end} ({days} {'day' if days == 1 else 'days'} left)")
+    parts.append("Upgrade: " + plan["upgrade_url"])
+    return " · ".join(parts)
