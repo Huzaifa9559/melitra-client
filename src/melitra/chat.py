@@ -282,6 +282,7 @@ class _ChatClient:
         return result
 
     def _wait_for_job(self, response: httpx.Response) -> dict[str, object]:
+        self.last_job_id = None
         try:
             job = response.json()
         except ValueError:
